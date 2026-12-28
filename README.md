@@ -5,6 +5,11 @@ the sensors the real robot has (IMU and joint encoders). It is trained with PPO 
 Warp) and tested unchanged in a separate deployment simulator with sensor noise, control delay
 and different friction. A controlled ablation measures what domain randomization buys.
 
+Both simulators use MuJoCo physics: MuJoCo Warp on the GPU for training, the MuJoCo C engine on
+the CPU for deployment. The transfer test therefore covers a different simulator implementation,
+timestep, solver, motor model, terrain code and noise and delay pipeline, but not a different
+contact model (see Limitations).
+
 ![The final policy in the deployment simulator](docs/media/g1_walk_demo.gif)
 
 *The final policy (`policies/g1_walk_final.onnx`) in the deployment simulator, under sensor
@@ -103,6 +108,16 @@ training code. It shares only the robot model and the exported ONNX policy.
 - It reads the sensors (gyro, orientation, encoders), adds noise, bias and delay, runs the
   policy, and applies PD torques at 500 Hz. Training used MuJoCo position actuators at 200 Hz.
 - It runs on its own test courses.
+- What differs from training, and what does not:
+
+  | | Training (mjlab) | Deployment simulator |
+  |---|---|---|
+  | Physics | MuJoCo Warp, GPU | MuJoCo C engine, CPU |
+  | Timestep, solver iterations | 5 ms, 10 | 2 ms, 100 |
+  | Motors | MuJoCo position actuators | explicit PD torques, clipped at torque limits |
+  | Terrain, noise, delay | mjlab's code | our own code |
+  | Policy runtime | PyTorch | ONNX Runtime |
+  | Contact model, robot model | MuJoCo soft contacts, G1 model | same |
 - Before any transfer result, `eval/check_deploy_match.py` confirms it builds the same 96-number
   observation as training to 3e-7, and that ONNX matches PyTorch to 1.4e-6 (Humanoid-Gym's
   sim-to-sim check).
@@ -180,8 +195,10 @@ All twelve training runs, what each tested and what happened: `docs/notes/traini
 
 ## Limitations
 
-- Simulation only. The deployment simulator tests robustness to noise, delay, friction and a
-  different contact model, not the real G1's actuators.
+- Simulation only, and both simulators use MuJoCo's contact model. The deployment simulator
+  tests a second implementation, a different motor model, noise, delay and friction, not a
+  different physics engine. A transfer to another engine (as Humanoid-Gym does from Isaac Gym to
+  MuJoCo), and then to the real G1's actuators, are the next steps.
 - One seed per ablation arm.
 - Steep downhill slopes (15 deg) and stairs are not solved.
 
