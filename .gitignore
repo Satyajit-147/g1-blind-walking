@@ -4,6 +4,7 @@ logs/
 wandb/
 *.pt
 *.onnx
+!policies/*.onnx
 *.mp4
 
 # Python

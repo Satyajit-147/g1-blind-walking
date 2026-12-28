@@ -180,14 +180,20 @@ All twelve training runs, what each tested and what happened: `docs/notes/traini
 
 ## Reproduce
 
+The final policy is included: `policies/g1_walk_final.onnx` (0.9 MB). It is the exact file all
+deployment results above were measured with. The joint order, PD gains, default pose, action
+scale and observation layout are stored in the file's metadata, and `deploy_sim/policy.py` reads
+them from there. Input: 96 numbers (`obs`). Output: 29 actions (`actions`); joint target =
+default pose + action scale x action.
+
 Laptop (CPU only; evaluation, deployment simulator, plots):
 
 ```bash
 uv sync
-.venv/bin/python humanoid_task/export_robot.py           # robot model for deploy_sim
-.venv/bin/python deploy_sim/run.py <policy.onnx> --episodes 30
-.venv/bin/python deploy_sim/push_test.py <policy.onnx>
-MUJOCO_GL=egl .venv/bin/python deploy_sim/record.py <policy.onnx> --course flat --out run.mp4
+.venv/bin/python humanoid_task/export_robot.py           # robot model and meshes for deploy_sim
+.venv/bin/python deploy_sim/run.py policies/g1_walk_final.onnx --episodes 30
+.venv/bin/python deploy_sim/push_test.py policies/g1_walk_final.onnx
+MUJOCO_GL=egl .venv/bin/python deploy_sim/record.py policies/g1_walk_final.onnx --course flat --out run.mp4
 .venv/bin/python eval/eval_mjlab.py Humanoid-G1-Walk <model.pt> --levels 1 4 7 --reps 3
 ```
 
@@ -202,6 +208,7 @@ a private dataset. Training needs Linux, an NVIDIA GPU and mjlab at commit `447b
 | `humanoid_task/` | Our mjlab tasks: blind actor, terrain mix and curriculum, randomization |
 | `kaggle/` | Training notebooks and the script that pushes them |
 | `deploy_sim/` | Deployment simulator, test courses, push test, video recorder |
+| `policies/` | The final policy (ONNX) |
 | `eval/` | Training-simulator evaluation, observation match check, tables and plots |
 | `docs/notes/` | Task specification, mjlab G1 config walkthrough, training log |
 | `docs/media/` | Images used in this README |
