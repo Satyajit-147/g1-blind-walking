@@ -5,10 +5,17 @@ the sensors the real robot has (IMU and joint encoders). It is trained with PPO 
 Warp) and tested unchanged in a separate deployment simulator with sensor noise, control delay
 and different friction. A controlled ablation measures what domain randomization buys.
 
-![The final policy in the deployment simulator](docs/media/deploy_sim_courses.png)
+![The final policy in the deployment simulator](docs/media/g1_walk_demo.gif)
 
-*The final policy in the deployment simulator, under noise, 0 to 20 ms delays and foot friction
-0.4: flat with pushes, 4 cm rough ground, 15 deg slopes, 10 cm stairs.*
+*The final policy (`policies/g1_walk_final.onnx`) in the deployment simulator, under sensor
+noise, 0 to 20 ms delays and foot friction 0.4: flat ground with pushes, 4 cm rough ground,
+15 deg slopes up and down, 10 cm stairs down. The bottom bar shows the command sent to the policy
+and the robot's measured velocity (0.5 s average). Each clip is one run; success rates over 30
+runs are in the table below.*
+
+**Full video (89 s, five courses):**
+[g1_walk_deploy_sim.mp4](https://github.com/Satyajit-147/g1-blind-walking/releases/download/v1.0/g1_walk_deploy_sim.mp4).
+Made with `deploy_sim/record.py`.
 
 ## Results at a glance
 
@@ -214,10 +221,26 @@ a private dataset. Training needs Linux, an NVIDIA GPU and mjlab at commit `447b
 | `docs/media/` | Images used in this README |
 | `runs/` | Checkpoints, logs, videos (not in git) |
 
-## Built on
+## References
 
-- [mjlab](https://github.com/mujocolab/mjlab), MuJoCo Warp, RSL-RL.
-- The Unitree G1 model and velocity task from mjlab.
-- Ideas from Rudin et al. 2021 (terrain curriculum), Tobin et al. 2017 (domain randomization),
-  Pinto et al. 2017 (asymmetric actor-critic), Hwangbo et al. 2019, and Gu et al. 2024
-  (Humanoid-Gym, sim-to-sim).
+The papers this project is built on:
+
+- Schulman et al., [Proximal Policy Optimization Algorithms](https://arxiv.org/abs/1707.06347),
+  2017. The training algorithm.
+- Schulman et al., [High-Dimensional Continuous Control Using Generalized Advantage
+  Estimation](https://arxiv.org/abs/1506.02438), 2015. The advantage estimate inside PPO.
+- Rudin et al., [Learning to Walk in Minutes Using Massively Parallel Deep Reinforcement
+  Learning](https://arxiv.org/abs/2109.11978), CoRL 2021. Thousands of parallel robots and the
+  terrain curriculum.
+- Tobin et al., [Domain Randomization for Transferring Deep Neural Networks from Simulation to
+  the Real World](https://arxiv.org/abs/1703.06907), IROS 2017. The idea tested by the ablation.
+- Pinto et al., [Asymmetric Actor Critic for Image-Based Robot
+  Learning](https://arxiv.org/abs/1710.06542), 2017. A critic with privileged inputs, an actor
+  with real sensors only.
+- Gu et al., [Humanoid-Gym: Reinforcement Learning for Humanoid Robot with Zero-Shot Sim2Real
+  Transfer](https://arxiv.org/abs/2404.05695), 2024. Testing a policy in a second simulator
+  before hardware.
+
+Software: [mjlab](https://github.com/mujocolab/mjlab) ([paper](https://arxiv.org/abs/2601.22074)),
+MuJoCo Warp, [RSL-RL](https://github.com/leggedrobotics/rsl_rl). The Unitree G1 model and stock
+velocity task come from mjlab.
