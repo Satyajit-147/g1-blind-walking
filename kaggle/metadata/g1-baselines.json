@@ -1,0 +1,13 @@
+{
+  "id": "idorizz69/g1-baselines",
+  "title": "g1-baselines",
+  "code_file": "01_train_baselines.ipynb",
+  "language": "python",
+  "kernel_type": "notebook",
+  "is_private": true,
+  "enable_gpu": true,
+  "enable_internet": true,
+  "dataset_sources": [],
+  "competition_sources": [],
+  "kernel_sources": []
+}

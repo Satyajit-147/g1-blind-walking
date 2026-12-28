@@ -1,0 +1,13 @@
+{
+  "id": "idorizz69/g1-blind-test",
+  "title": "g1-blind-test",
+  "code_file": "02_blind_test.ipynb",
+  "language": "python",
+  "kernel_type": "notebook",
+  "is_private": true,
+  "enable_gpu": true,
+  "enable_internet": true,
+  "dataset_sources": [],
+  "competition_sources": [],
+  "kernel_sources": []
+}

@@ -1,0 +1,18 @@
+# Training outputs: checkpoints, logs, videos
+runs/
+logs/
+wandb/
+*.pt
+*.onnx
+*.mp4
+
+# Python
+.venv/
+__pycache__/
+*.pyc
+.ipynb_checkpoints/
+
+# Robot meshes copied by humanoid_task/export_robot.py
+deploy_sim/assets/g1/assets/
+MUJOCO_LOG.TXT
+drafts/

@@ -1,0 +1,28 @@
+[project]
+name = "humanoid"
+version = "0.1.0"
+description = "Blind velocity-tracking walking policy for the Unitree G1, with a separate deployment simulator."
+requires-python = ">=3.11,<3.14"
+dependencies = [
+  "mjlab",
+  "torch==2.14.0",
+  "warp-lang==1.18.0",  # match mjlab uv.lock used on Kaggle
+  "onnxruntime>=1.19.0",
+  "matplotlib",
+  "pandas",
+  "tensorboard",
+]
+
+[tool.uv]
+package = false
+
+[tool.uv.sources]
+# Same mjlab commit as the Kaggle notebooks.
+mjlab = { git = "https://github.com/mujocolab/mjlab", rev = "447b0edb93844cc6ea25ff1a0aab8dd8ee173730" }
+# The laptop has no NVIDIA GPU, so use the CPU build of torch.
+torch = { index = "pytorch-cpu" }
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
