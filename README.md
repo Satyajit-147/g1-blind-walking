@@ -2,13 +2,9 @@
 
 A walking policy for the Unitree G1 humanoid that follows speed and turn commands using only
 the sensors the real robot has (IMU and joint encoders). It is trained with PPO in mjlab (MuJoCo
-Warp) and tested unchanged in a separate deployment simulator with sensor noise, control delay
-and different friction. A controlled ablation measures what domain randomization buys.
-
-Both simulators use MuJoCo physics: MuJoCo Warp on the GPU for training, the MuJoCo C engine on
-the CPU for deployment. The transfer test therefore covers a different simulator implementation,
-timestep, solver, motor model, terrain code and noise and delay pipeline, but not a different
-contact model (see Limitations).
+Warp) and tested unchanged in two separate deployment simulators with sensor noise, control
+delay and different friction: one on MuJoCo's CPU engine, one on PyBullet, a different physics
+engine with its own contact model. A controlled ablation measures what domain randomization buys.
 
 ![The final policy in the deployment simulator](docs/media/g1_walk_demo.gif)
 
@@ -69,58 +65,227 @@ PD gains, sensor and action delay, noise and pushes; the other trains in a perfe
 - One seed per arm, so these are single samples; a second seed per arm would show how much of
   each gap is seed noise.
 
+## Second physics engine: PyBullet
+
+Both earlier simulators use MuJoCo's contact model, and foot-ground contact is where simulators
+disagree most. So the same ONNX file also runs in PyBullet (`bullet_sim/`), on the same courses,
+with the same seeds, commands, noise, delays and pushes. Only the physics engine changes.
+
+**The same robot in both engines.** `bullet_sim/urdf.py` writes the G1 as a URDF from the same
+model file. `bullet_sim/check_model.py` checks the result in 20 random poses: every link's
+position matches MuJoCo to 7e-8 m and its orientation to 4e-7 rad; total mass (33.34 kg), centre
+of mass and inertias match. Two things differ, by necessity:
+- PyBullet has no rotor inertia ("armature") setting. It is added to each moving link's inertia:
+  in full about the joint axis and half about the other two axes, the smallest addition that
+  keeps the link a valid rigid body.
+- The stairs are built from boxes (same step height, tread and layout) because a height field
+  fine enough for the risers needs about 3 GB in PyBullet.
+
+PyBullet's own solver and contact settings are left at their defaults: nothing was tuned to make
+the policy work.
+
+![The same ONNX file in MuJoCo (left) and PyBullet (right): same commands, a push every 3 s](docs/media/mujoco_vs_pybullet.gif)
+
+Left: MuJoCo deployment simulator. Right: PyBullet. Same policy file, same command sequence,
+a push every 3 s, deploy conditions. Neither robot falls in the 17 s clip.
+
+![Same policy, two physics engines](eval/plots/results_engines.png)
+
+Deploy conditions (training-level noise, 0 to 20 ms sensor and action delay, foot friction 0.4),
+30 episodes per course:
+
+| Course | Final policy, MuJoCo | Final policy, PyBullet | Without randomization, MuJoCo | Without randomization, PyBullet |
+|---|---|---|---|---|
+| Flat | 100% / 0.26 / 0.25 | 100% / 0.26 / 0.24 | 90% / 0.31 / 0.49 | 100% / 0.29 / 0.37 |
+| Rough 2 and 4 cm | 100% / 0.27 / 0.27 | 100% / 0.26 / 0.26 | 98% / 0.31 / 0.54 | 100% / 0.29 / 0.38 |
+| Slopes 10 deg | 100% / 0.31 / 0.28 | 100% / 0.29 / 0.26 | 75% / 0.36 / 0.58 | 97% / 0.31 / 0.38 |
+| Slope 15 deg up | 87% / 0.39 / 0.32 | 97% / 0.35 / 0.29 | 53% / 0.39 / 0.63 | 77% / 0.37 / 0.43 |
+| Slope 15 deg down | 60% / 0.40 / 0.36 | 97% / 0.33 / 0.29 | 47% / 0.52 / 0.70 | 63% / 0.44 / 0.44 |
+| Stairs 10 cm up | 10% | 17% | 20% | 63% |
+| Stairs 10 cm down | 60% | 53% | 43% | 80% |
+| Largest push survived 90% of the time | 1.5 m/s | 1.5 m/s | 1.5 m/s | 2.0 m/s |
+
+Survival / speed error (m/s) / yaw rate error (rad/s). Full tables with 95% intervals:
+`eval/results_table.py`.
+
+What it shows:
+- **The final policy transfers to a different physics engine.** On flat ground, rough ground
+  and 10 deg slopes it survives every episode in both engines, and its tracking errors agree to
+  a few hundredths.
+- **PyBullet was the easier test.** Almost every number is as good or better there, most of all
+  on steep slopes (15 deg down: 97% vs 60%). The MuJoCo deployment simulator remains the harder,
+  more conservative check.
+- **The tracking result of the ablation holds in both engines.** Without randomization, the yaw
+  error under noise and delay is 3.3 times its clean value in PyBullet (0.11 to 0.37 rad/s) and
+  4.5 times in MuJoCo; with randomization, about 1.2 times in both.
+- **The survival result is mixed.** In PyBullet the policy trained without randomization survives
+  stairs and large pushes better, while the randomized one is clearly better on steep slopes. On
+  this evidence, randomization made tracking robust to noise and delay; it did not make the
+  policy better at everything. (One seed per arm.)
+
 ## Method
 
-**Observations (actor)**: IMU angular velocity, gravity direction in the pelvis frame, joint
-positions and velocities (29 each), last action, velocity command: 96 numbers, all measurable
-on a real G1. No base linear velocity, no height map.
+### The whole pipeline
 
-**Critic**: the same plus the true base velocity and a terrain height map (asymmetric
-actor-critic: the critic is only used in training).
+```mermaid
+flowchart TB
+    subgraph TRAIN["Training on a Kaggle T4 GPU: mjlab, MuJoCo Warp"]
+        direction LR
+        P1["Phase 1: mjlab stock rough task<br/>blind actor, stock randomization<br/>iterations 0 to 9,959"]
+        P2["Phase 2: our task<br/>7 terrains + curriculum, full randomization<br/>iterations 9,959 to 18,963"]
+        P1 -->|"warm start,<br/>same network"| P2
+    end
+    subgraph EXPORT["Export"]
+        direction LR
+        CKPT["checkpoint<br/>model_18962.pt"] --> ONNX["policies/g1_walk_final.onnx<br/>+ joint order, gains,<br/>default pose in metadata"]
+    end
+    subgraph TEST["Testing on a laptop CPU"]
+        direction LR
+        EVAL1["mjlab evaluation<br/>eval/eval_mjlab.py"] ~~~ CHECK
+        CHECK["observation match check<br/>eval/check_deploy_match.py"] --> DEPLOY["deployment simulator<br/>deploy_sim/, MuJoCo C engine"]
+        CHECK --> BULLET["second engine<br/>bullet_sim/, PyBullet"]
+        DEPLOY --> TESTS["test courses, push test,<br/>videos, results tables"]
+        BULLET --> TESTS
+    end
+    TRAIN --> EXPORT
+    EXPORT --> TEST
+```
 
-**Actions**: 29 joint position targets at 50 Hz, tracked by PD control within the motors'
-torque limits.
+The deployment simulator imports nothing from the training code. It gets everything it needs
+(joint order, PD gains, default pose, action scale, observation layout) from the ONNX file's
+metadata and the exported robot model.
 
-**Training**: PPO (RSL-RL), 2048 parallel robots, MLP 512-256-128.
-- **Terrain**: flat, random rough, waves, slopes up and down, stairs up and down, with a
-  difficulty curriculum (Rudin et al. 2021).
-- **Randomization**:
+### Training: PPO with an asymmetric actor-critic
 
-  | Quantity | Range |
-  |---|---|
-  | Foot friction | 0.2 to 1.25 |
-  | Link masses | ±10% |
-  | Torso payload | -1 to +3 kg |
-  | PD gains | ±15% |
-  | Sensor delay | 0 to 20 ms |
-  | Action delay | 0 to 20 ms |
-  | Observation noise and encoder bias | yes |
-  | Pushes | up to 0.5 m/s every 1 to 3 s |
+```mermaid
+flowchart TB
+    subgraph COLLECT["1. Collect experience: 24 steps x 2,048 robots"]
+        direction LR
+        ENV["simulated G1 robots<br/>terrain grid + curriculum<br/>randomized friction, mass,<br/>gains, delay, pushes"]
+        ACTOR["actor (the policy)<br/>MLP 512-256-128"]
+        CRITIC["critic (value)<br/>MLP 512-256-128"]
+        ENV -->|"real-sensor observation, 96 numbers<br/>with noise and 0-20 ms delay"| ACTOR
+        ACTOR -->|"29 joint targets<br/>+ exploration noise"| ENV
+        ENV -->|"privileged observation: clean sensors,<br/>true velocity, height map, foot contacts"| CRITIC
+    end
+    subgraph LEARN["2. Learn, then repeat from 1 with the new weights"]
+        direction LR
+        BUF["rewards (14 terms),<br/>values, actions"] --> GAE["GAE advantages<br/>gamma 0.99, lambda 0.95"]
+        GAE --> PPO["PPO update<br/>clip 0.2, 5 epochs, 4 mini-batches,<br/>adaptive learning rate (KL 0.01)"]
+    end
+    COLLECT --> LEARN
+```
 
-**Two-stage curriculum**:
-1. Learn to walk on mjlab's stock rough-terrain task with the blind actor (10,000 iterations).
-2. Continue on our task with full randomization (9,000 iterations).
+Only the actor runs on the robot, so only its inputs must be measurable on a real G1. The critic
+can use simulator-only information (Pinto et al. 2017): it makes the value estimates, and so the
+advantages, less noisy.
 
-Starting our task from scratch did not work (see Findings).
+**Actor observation** (96 numbers, all from the G1's IMU and joint encoders):
 
-**Deployment simulator** (`deploy_sim/`): plain MuJoCo on the CPU, written separately from the
-training code. It shares only the robot model and the exported ONNX policy.
-- It reads the sensors (gyro, orientation, encoders), adds noise, bias and delay, runs the
-  policy, and applies PD torques at 500 Hz. Training used MuJoCo position actuators at 200 Hz.
-- It runs on its own test courses.
-- What differs from training, and what does not:
+| Term | Size | Training noise (uniform) | Notes |
+|---|---|---|---|
+| Pelvis angular velocity (IMU gyro) | 3 | ±0.2 rad/s | 0 to 20 ms delay |
+| Gravity direction in the pelvis frame | 3 | ±0.05 | from the IMU orientation estimate; 0 to 20 ms delay |
+| Joint positions, relative to the default pose | 29 | ±0.01 rad, plus a fixed encoder bias per joint | 0 to 20 ms delay |
+| Joint velocities | 29 | ±1.5 rad/s | 0 to 20 ms delay |
+| Previous action | 29 | none | |
+| Velocity command (forward, sideways, yaw rate) | 3 | none | |
 
-  | | Training (mjlab) | Deployment simulator |
-  |---|---|---|
-  | Physics | MuJoCo Warp, GPU | MuJoCo C engine, CPU |
-  | Timestep, solver iterations | 5 ms, 10 | 2 ms, 100 |
-  | Motors | MuJoCo position actuators | explicit PD torques, clipped at torque limits |
-  | Terrain, noise, delay | mjlab's code | our own code |
-  | Policy runtime | PyTorch | ONNX Runtime |
-  | Contact model, robot model | MuJoCo soft contacts, G1 model | same |
-- Before any transfer result, `eval/check_deploy_match.py` confirms it builds the same 96-number
-  observation as training to 3e-7, and that ONNX matches PyTorch to 1.4e-6 (Humanoid-Gym's
-  sim-to-sim check).
+**Critic observation**: the same terms without noise or delay, plus the true base linear
+velocity, a terrain height scan around the robot, foot heights, foot contact states, contact
+forces and air times.
+
+**Action**: 29 numbers a, one per joint, at 50 Hz. Joint target q* = q_default + s * a, where
+s = 0.25 x torque limit / stiffness for each joint (0.07 to 0.55 rad per unit). The motors track
+q* with PD control, tau = kp (q* - q) - kd q_dot. The gains come from a 10 Hz natural frequency
+and a damping ratio of 2 on each joint's reflected rotor inertia (for example, knee kp 99 N m/rad,
+kd 6.3 N m s/rad). Torques are clipped to the motor limits (5 N m at the wrists up to 139 N m at the hip roll and knee joints).
+
+**Reward** (per step, summed with these weights; mjlab's stock G1 terms except the yaw term):
+
+| Term | Weight | What it rewards or penalizes |
+|---|---|---|
+| Linear velocity tracking | +2.0 | exp(-error² / 0.25): body-frame speed matches the command |
+| Yaw rate tracking | +2.0 | exp(-error² / 0.5): turn rate matches the command (yaw only) |
+| Upright | +1.0 | torso close to vertical |
+| Pose | +1.0 | joints near the default pose, looser when walking fast |
+| Action rate | -0.1 | change of action between steps (smoothness) |
+| Foot clearance | -2.0 | swing foot below 10 cm while moving |
+| Foot swing height | -0.25 | swing peak height away from 10 cm |
+| Foot slip | -0.1 | stance foot sliding |
+| Joint limits | -1.0 | joints past 90% of their range |
+| Self collisions | -1.0 | limbs touching each other |
+| Body angular velocity, angular momentum | -0.05, -0.02 | pelvis wobble, whole-body spin |
+| Soft landing | -1e-5 | foot impact force |
+
+An episode lasts 20 s and ends early if the torso tilts more than 70 deg (a fall).
+
+**Commands**: forward and sideways speed in [-1, 1] m/s and yaw rate in [-0.5, 0.5] rad/s,
+resampled every 3 to 8 s, 10% "stand still" (this is also the evaluation range). Phase 2 trained
+with a wider range from its first iteration: [-1, 1.5] m/s forward and [-1, 1] rad/s yaw.
+
+**Randomization** (phase 2):
+
+| Quantity | Range | When drawn |
+|---|---|---|
+| Foot friction | 0.2 to 1.25 | per robot, at start |
+| Link masses | ±10% | per robot, at start |
+| Torso payload | -1 to +3 kg | per robot, at start |
+| Centre of mass offset | stock mjlab range | per robot, at start |
+| PD gains (kp, kd) | ±15% | per robot, at start |
+| Sensor delay | 0 or 20 ms (0 or 1 policy step) | redrawn every step, per robot |
+| Action delay | 0 to 20 ms | new value every 1 s |
+| Observation noise | table above | every step |
+| Encoder bias | up to ±0.015 rad per joint (stock mjlab) | per robot, at start |
+| Pushes | base velocity change up to 0.5 m/s per axis | every 1 to 3 s |
+
+**Two-stage curriculum.** Phase 1 teaches walking on an easier task; phase 2 adds our terrain,
+reward and randomization. Starting phase 2 from scratch converged to standing still in four
+separate runs (see Findings). Both phases also use a terrain curriculum (see Training phases).
+
+### Deployment: the control loop on the robot
+
+```mermaid
+flowchart TB
+    ROBOT["G1 robot on the test course"]
+    CMD["velocity command<br/>(joystick)"]
+    OBS["observation, 96 numbers"]
+    POL["ONNX policy<br/>onboard computer, every 20 ms (50 Hz)"]
+    TGT["joint targets<br/>q* = default + scale x action"]
+    DLY["0-20 ms action delay"]
+    PDL["PD torque law, motor drivers, every 2 ms (500 Hz)<br/>tau = kp (q* - q) - kd q_dot, clipped at torque limits"]
+    ROBOT -->|"IMU gyro, orientation, joint encoders<br/>+ noise, encoder bias, 0-20 ms delay"| OBS
+    CMD --> OBS
+    OBS --> POL
+    POL -->|"29 actions"| TGT
+    TGT --> DLY
+    DLY --> PDL
+    PDL -->|"joint torques"| ROBOT
+```
+
+`deploy_sim/sim.py` runs exactly this loop on the CPU, the way the G1's onboard computer and
+motor drivers would: the policy at 50 Hz, the PD law at 500 Hz.
+
+What differs from training, and what does not:
+
+| | Training (mjlab) | Deployment simulator |
+|---|---|---|
+| Physics | MuJoCo Warp, GPU | MuJoCo C engine, CPU |
+| Timestep, solver iterations | 5 ms, 10 | 2 ms, 100 |
+| Motors | MuJoCo position actuators | explicit PD torques, clipped at torque limits |
+| Terrain, noise, delay | mjlab's code | our own code |
+| Policy runtime | PyTorch | ONNX Runtime |
+| Contact model, robot model | MuJoCo soft contacts, G1 model | same |
+
+Before any transfer result, `eval/check_deploy_match.py` puts deploy_sim's robot into 150
+recorded training states and compares observations term by term. They match to 3e-7, and the
+ONNX policy matches PyTorch to 1.4e-6 (Humanoid-Gym's sim-to-sim check). Any gap measured later
+therefore comes from physics, noise and delay, not from wiring mistakes.
+
+**Evaluation protocol** (both simulators): 20 s episodes with random commands (as above,
+without the widening), survival = no fall, tracking error = mean |command - measured velocity|
+over the time alive. Deployment conditions: training-level noise, 0 to 20 ms sensor and action
+delay, encoder bias 0.015 rad, foot friction 0.4. 30 episodes per course and condition.
 
 ## Training phases and terrains
 
@@ -195,10 +360,10 @@ All twelve training runs, what each tested and what happened: `docs/notes/traini
 
 ## Limitations
 
-- Simulation only, and both simulators use MuJoCo's contact model. The deployment simulator
-  tests a second implementation, a different motor model, noise, delay and friction, not a
-  different physics engine. A transfer to another engine (as Humanoid-Gym does from Isaac Gym to
-  MuJoCo), and then to the real G1's actuators, are the next steps.
+- Simulation only. The policy runs in two engines besides training (MuJoCo's CPU engine and
+  PyBullet), but neither models the real G1's actuators (lag, friction, saturation beyond a
+  torque clip). That, and then hardware, are the next steps.
+- In PyBullet, rotor inertia is approximated and the solver uses default settings.
 - One seed per ablation arm.
 - Steep downhill slopes (15 deg) and stairs are not solved.
 
@@ -221,6 +386,16 @@ MUJOCO_GL=egl .venv/bin/python deploy_sim/record.py policies/g1_walk_final.onnx 
 .venv/bin/python eval/eval_mjlab.py Humanoid-G1-Walk <model.pt> --levels 1 4 7 --reps 3
 ```
 
+Second engine (PyBullet; builds from source, a few minutes):
+
+```bash
+uv sync --extra bullet
+.venv/bin/python bullet_sim/check_model.py                # same robot in both engines?
+.venv/bin/python deploy_sim/run.py policies/g1_walk_final.onnx --engine bullet --episodes 30
+.venv/bin/python deploy_sim/push_test.py policies/g1_walk_final.onnx --engine bullet
+.venv/bin/python bullet_sim/record.py policies/g1_walk_final.onnx --course flat --out run.mp4
+```
+
 Training runs on a Kaggle T4 x2 (two runs per session, 8 h each). Notebooks are generated by
 `kaggle/build_notebooks.py`; `kaggle/push_kernel.sh` uploads one, with a warm-start checkpoint as
 a private dataset. Training needs Linux, an NVIDIA GPU and mjlab at commit `447b0edb`.
@@ -232,6 +407,7 @@ a private dataset. Training needs Linux, an NVIDIA GPU and mjlab at commit `447b
 | `humanoid_task/` | Our mjlab tasks: blind actor, terrain mix and curriculum, randomization |
 | `kaggle/` | Training notebooks and the script that pushes them |
 | `deploy_sim/` | Deployment simulator, test courses, push test, video recorder |
+| `bullet_sim/` | The same deployment loop on PyBullet, URDF writer, model check |
 | `policies/` | The final policy (ONNX) |
 | `eval/` | Training-simulator evaluation, observation match check, tables and plots |
 | `docs/notes/` | Task specification, mjlab G1 config walkthrough, training log |

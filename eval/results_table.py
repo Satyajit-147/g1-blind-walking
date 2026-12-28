@@ -5,13 +5,16 @@ Inputs (written by eval/eval_mjlab.py, deploy_sim/run.py and deploy_sim/push_tes
   runs/eval/ablation/train_dr/  mjlab, training randomization, pushes, noise and delay
   runs/eval/ablation/deploy/    deploy_sim courses, clean and deploy conditions
   runs/eval/ablation/push/      deploy_sim push test
+  runs/eval/ablation/bullet/    the same courses on PyBullet (bullet_sim), a different engine
+  runs/eval/ablation/push_bullet/  the push test on PyBullet
 
 Terrain groups. mjlab: our terrain grid at levels 1, 4 and 7 of 9 (difficulty = level / 9;
 slope rise over run 0.6 x difficulty, so level 4 is about 15 deg; stair height 0.15 m x
 difficulty). deploy_sim: our own courses (rough 2 and 4 cm, slopes 10 and 15 deg, stairs
 10 cm). The courses differ, so compare the two simulators per group, not per row.
 
-Prints Markdown tables and writes eval/plots/results_ablation.png.
+Prints Markdown tables and writes eval/plots/results_ablation.png and, when the PyBullet results
+exist, eval/plots/results_engines.png.
 
 Usage:
   python eval/results_table.py
@@ -40,6 +43,9 @@ DEPLOY_GROUP = {"flat": "flat", "rough2": "rough", "rough4": "rough", "slope10up
                 "stairs10up": "stairs", "stairs10down": "stairs"}
 
 COLORS = {"with DR": "#2a78d6", "without DR": "#eb6834"}
+ENGINE_COLORS = {"MuJoCo": "#52514e", "PyBullet": "#1baf7a"}
+# The final policy was copied to policies/ before the PyBullet runs, so its file stem differs.
+BULLET_STEMS = {"with DR": "g1_walk_final", "without DR": "2026-12-26_19-54-04_walk_nodr_warm"}
 SURFACE = "#fcfcfb"
 TEXT = "#0b0b0b"
 TEXT_MUTED = "#52514e"
@@ -85,7 +91,7 @@ def wilson(k: float, n: int, z: float = 1.96) -> tuple[float, float]:
   d = 1 + z * z / n
   c = (p + z * z / (2 * n)) / d
   h = z * np.sqrt(p * (1 - p) / n + z * z / (4 * n * n)) / d
-  return c - h, min(c + h, 1.0)
+  return max(c - h, 0.0), min(c + h, 1.0)
 
 
 def cell(r: dict, interval: bool = False) -> str:
@@ -177,6 +183,67 @@ def main():
                color=TEXT)
   fig.tight_layout(rect=(0, 0, 1, 0.84))
   out = Path("eval/plots/results_ablation.png")
+  fig.savefig(out, dpi=130, facecolor=SURFACE)
+  print("\nwrote", out)
+  engines(per)
+
+
+def engines(mujoco_per: dict) -> None:
+  """MuJoCo deployment simulator vs PyBullet: same courses, seeds, noise and delay."""
+  paths = {lab: ROOT / "bullet" / f"{stem}_bullet.json" for lab, stem in BULLET_STEMS.items()}
+  if not all(p.exists() for p in paths.values()):
+    return
+  bullet = {lab: {c: deploy_rows(p, c) for c in ("clean", "deploy")} for lab, p in paths.items()}
+  print("\n## Second physics engine: MuJoCo deployment simulator vs PyBullet, per course\n")
+  print("Survival (95% interval) / speed error / yaw error. Same robot, courses, seeds, noise and "
+        "delay; only the engine differs.\n")
+  for cond in ("clean", "deploy"):
+    print(f"### {cond} conditions\n")
+    print("| Course | with DR, MuJoCo | with DR, PyBullet | without DR, MuJoCo | without DR, PyBullet |")
+    print("|---|---|---|---|---|")
+    for course in DEPLOY_GROUP:
+      cells = []
+      for lab in ("with DR", "without DR"):
+        cells += [cell(mujoco_per[lab][cond][course], True), cell(bullet[lab][cond][0][course], True)]
+      print(f"| {course} | " + " | ".join(cells) + " |")
+    print()
+  for lab in ("with DR", "without DR"):
+    pp = ROOT / "push_bullet" / f"{BULLET_STEMS[lab]}_bullet.json"
+    if pp.exists():
+      s = json.loads(pp.read_text())["summary"]
+      print(f"Push test on PyBullet, {lab}: largest push survived 90% of the time: clean "
+            f"{s['clean']['max_dv_90pct']:.1f} m/s, deploy {s['deploy']['max_dv_90pct']:.1f} m/s")
+
+  courses = list(DEPLOY_GROUP)
+  fig, axes = plt.subplots(1, 2, figsize=(14, 3.9), sharey=True, facecolor=SURFACE)
+  x = np.arange(len(courses))
+  w = 0.38
+  for ax, lab in zip(axes, ("with DR", "without DR")):
+    ax.set_facecolor(SURFACE)
+    series = {"MuJoCo": mujoco_per[lab]["deploy"], "PyBullet": bullet[lab]["deploy"][0]}
+    for i, (eng, rows) in enumerate(series.items()):
+      ax.bar(x + (i - 0.5) * (w + 0.02), [100 * rows[c]["survive"] for c in courses], w,
+             color=ENGINE_COLORS[eng], label=eng)
+    ax.axhline(90, color=TEXT_MUTED, lw=1, ls="--")
+    ax.set_xticks(x, courses, color=TEXT_MUTED, fontsize=8.5, rotation=30, ha="right")
+    ax.set_title(f"Trained {lab}", loc="left", fontsize=10, color=TEXT)
+    ax.grid(axis="y", color=GRID, lw=0.8)
+    ax.set_axisbelow(True)
+    for side in ("top", "right"):
+      ax.spines[side].set_visible(False)
+    for side in ("left", "bottom"):
+      ax.spines[side].set_color(GRID)
+    ax.tick_params(colors=TEXT_MUTED, labelsize=9)
+  axes[0].set_ylabel("Episodes survived (%)", color=TEXT_MUTED, fontsize=9)
+  axes[0].set_ylim(0, 105)
+  handles, names = axes[0].get_legend_handles_labels()
+  fig.legend(handles, names, loc="upper left", bbox_to_anchor=(0.005, 0.92), frameon=False,
+             fontsize=10, ncol=2)
+  fig.suptitle("Same policy, two physics engines: deploy conditions (noise, 0-20 ms delays, "
+               "friction 0.4), 30 episodes per course. Dashed line: 90%", x=0.01, ha="left",
+               fontsize=11, color=TEXT)
+  fig.tight_layout(rect=(0, 0, 1, 0.84))
+  out = Path("eval/plots/results_engines.png")
   fig.savefig(out, dpi=130, facecolor=SURFACE)
   print("\nwrote", out)
 

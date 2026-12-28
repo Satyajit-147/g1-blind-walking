@@ -17,3 +17,4 @@ __pycache__/
 deploy_sim/assets/g1/assets/
 MUJOCO_LOG.TXT
 drafts/
+bullet_sim/assets/

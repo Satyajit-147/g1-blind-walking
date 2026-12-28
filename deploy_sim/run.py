@@ -13,8 +13,12 @@ Conditions:
   deploy    training-level noise, sensor delay 0 to 20 ms, action delay 0 to 20 ms,
             encoder bias 0.015 rad, foot friction 0.4 (inside training's 0.2 to 1.25)
 
+Engines: "mujoco" (deploy_sim, the default) or "bullet" (bullet_sim: the same loop, robot and
+courses on PyBullet's physics engine).
+
 Usage:
   python deploy_sim/run.py <policy.onnx> --courses flat rough4 slope15up --episodes 8
+  python deploy_sim/run.py <policy.onnx> --engine bullet
 """
 
 import argparse
@@ -55,11 +59,19 @@ def sample_command(rng: np.random.Generator) -> np.ndarray:
   return np.array([rng.uniform(-1, 1), rng.uniform(-1, 1), rng.uniform(-0.5, 0.5)])
 
 
+def make_sim(engine: str, policy: Path, cfg: DeployCfg):
+  if engine == "bullet":
+    from bullet_sim.sim import BulletSim  # optional dependency (pybullet)
+
+    return BulletSim(policy, cfg)
+  return DeploySim(policy, cfg)
+
+
 def run_episode(job) -> dict:
-  policy, course, condition, seed = job
+  policy, course, condition, seed, engine = job
   cfg = DeployCfg(terrain=COURSES[course], seed=seed, **CONDITIONS[condition])
   cfg.terrain.seed = seed
-  sim = DeploySim(Path(policy), cfg)
+  sim = make_sim(engine, Path(policy), cfg)
   rng = np.random.default_rng(seed + 1000)
   sim.reset()
   steps = int(EPISODE_S / cfg.policy_dt)
@@ -81,7 +93,8 @@ def run_episode(job) -> dict:
     rp += sim.roll_pitch_rate()
     alive += 1
   n = max(alive, 1)
-  return {"course": course, "condition": condition, "seed": seed, "survived": not fell,
+  return {"course": course, "condition": condition, "seed": seed, "engine": engine,
+          "survived": not fell,
           "time_s": alive * cfg.policy_dt, "e_xy": e_xy / n, "e_yaw": e_yaw / n,
           "rp_rate": float(np.sqrt(rp / n))}
 
@@ -92,16 +105,17 @@ def main():
   p.add_argument("--courses", nargs="+", default=list(COURSES))
   p.add_argument("--conditions", nargs="+", default=["clean", "deploy"])
   p.add_argument("--episodes", type=int, default=8)
+  p.add_argument("--engine", choices=["mujoco", "bullet"], default="mujoco")
   p.add_argument("--workers", type=int, default=2)  # about 630 MB each
   p.add_argument("--out", type=Path, default=Path("runs/eval/deploy"))
   args = p.parse_args()
 
-  jobs = [(str(args.policy), c, cond, s) for cond in args.conditions for c in args.courses
-          for s in range(args.episodes)]
+  jobs = [(str(args.policy), c, cond, s, args.engine) for cond in args.conditions
+          for c in args.courses for s in range(args.episodes)]
   t0 = time.time()
   with Pool(args.workers) as pool:
     results = pool.map(run_episode, jobs)
-  print(f"{args.policy.name}: {len(jobs)} episodes in {time.time() - t0:.0f} s")
+  print(f"{args.policy.name} ({args.engine}): {len(jobs)} episodes in {time.time() - t0:.0f} s")
   print(f"{'course':14s}{'condition':10s}{'n':>4s}{'survive':>9s}{'e_xy m/s':>10s}"
         f"{'e_yaw rad/s':>13s}{'rp rad/s':>10s}")
   for cond in args.conditions:
@@ -111,8 +125,10 @@ def main():
             f"{np.mean([x['e_xy'] for x in r]):10.3f}{np.mean([x['e_yaw'] for x in r]):13.3f}"
             f"{np.mean([x['rp_rate'] for x in r]):10.3f}")
   args.out.mkdir(parents=True, exist_ok=True)
-  out = args.out / f"{args.policy.stem}.json"
-  out.write_text(json.dumps({"policy": str(args.policy), "episodes": results}, indent=1))
+  out = args.out / (f"{args.policy.stem}.json" if args.engine == "mujoco"
+                    else f"{args.policy.stem}_{args.engine}.json")
+  out.write_text(json.dumps({"policy": str(args.policy), "engine": args.engine,
+                             "episodes": results}, indent=1))
   print("wrote", out)
 
 

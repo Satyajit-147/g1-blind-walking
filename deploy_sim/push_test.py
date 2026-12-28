@@ -24,7 +24,7 @@ from pathlib import Path
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from deploy_sim.run import CONDITIONS  # noqa: E402
+from deploy_sim.run import CONDITIONS, make_sim  # noqa: E402
 from deploy_sim.sim import DeployCfg, DeploySim  # noqa: E402
 from deploy_sim.terrain import TerrainCfg  # noqa: E402
 
@@ -34,9 +34,9 @@ PASS_RATE = 0.9
 
 
 def run_trial(job) -> dict:
-  policy, speed, condition, seed = job
+  policy, speed, condition, seed, engine = job
   cfg = DeployCfg(terrain=TerrainCfg("flat"), seed=seed, **CONDITIONS[condition])
-  sim = DeploySim(Path(policy), cfg)
+  sim = make_sim(engine, Path(policy), cfg)
   rng = np.random.default_rng(seed + 2000)
   sim.reset()
   vx = 0.0 if rng.random() < 0.2 else rng.uniform(0.0, 1.0)
@@ -59,7 +59,7 @@ def run_trial(job) -> dict:
 
 def robot_mass(policy: str) -> float:
   sim = DeploySim(Path(policy), DeployCfg())
-  return float(sim.model.body_subtreemass[sim.pelvis])
+  return float(sim.model.body_subtreemass[sim.pelvis])  # same model file in both engines
 
 
 def main():
@@ -68,13 +68,14 @@ def main():
   p.add_argument("--speeds", type=float, nargs="+", default=[0.5, 1.0, 1.5, 2.0])
   p.add_argument("--conditions", nargs="+", default=["clean", "deploy"])
   p.add_argument("--trials", type=int, default=20)
+  p.add_argument("--engine", choices=["mujoco", "bullet"], default="mujoco")
   p.add_argument("--workers", type=int, default=2)  # about 630 MB each
   p.add_argument("--out", type=Path, default=Path("runs/eval/push"))
   args = p.parse_args()
 
   mass = robot_mass(str(args.policy))
-  jobs = [(str(args.policy), v, c, s) for c in args.conditions for v in args.speeds
-          for s in range(args.trials)]
+  jobs = [(str(args.policy), v, c, s, args.engine) for c in args.conditions
+          for v in args.speeds for s in range(args.trials)]
   t0 = time.time()
   with Pool(args.workers) as pool:
     results = pool.map(run_trial, jobs)
@@ -93,7 +94,8 @@ def main():
     print(f"{c}: largest push survived by {100 * PASS_RATE:.0f}%: dv {best:.2f} m/s "
           f"({mass * best:.0f} N s)")
   args.out.mkdir(parents=True, exist_ok=True)
-  out = args.out / f"{args.policy.stem}.json"
+  out = args.out / (f"{args.policy.stem}.json" if args.engine == "mujoco"
+                    else f"{args.policy.stem}_{args.engine}.json")
   out.write_text(json.dumps({"policy": str(args.policy), "mass_kg": mass, "summary": summary,
                              "trials": results}, indent=1))
   print("wrote", out)

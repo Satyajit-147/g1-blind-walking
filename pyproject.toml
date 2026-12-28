@@ -13,6 +13,10 @@ dependencies = [
   "tensorboard",
 ]
 
+[project.optional-dependencies]
+# Cross-engine test (bullet_sim/): uv sync --extra bullet
+bullet = ["pybullet==3.2.7"]
+
 [tool.uv]
 package = false
 
